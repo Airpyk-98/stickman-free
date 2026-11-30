@@ -1,0 +1,94 @@
+name: Generate Stickman Explainer Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "Firestore automations/{job_id} document ID"
+        required: true
+        type: string
+
+jobs:
+  render-stickman:
+    runs-on: ubuntu-24.04
+    # Maximum GitHub Actions duration (6 hours) so AI planning + multi-minute rendering NEVER times out
+    timeout-minutes: 360
+    steps:
+      - name: Checkout Stickman Free repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install FFmpeg 7+ (required by lemo-opuscar mux.sh loudnorm)
+        run: |
+          set -e
+          curl -sSL "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-linux64-gpl-7.1.tar.xz" -o /tmp/ffmpeg.tar.xz
+          mkdir -p /tmp/ffmpeg-extract
+          tar -xf /tmp/ffmpeg.tar.xz -C /tmp/ffmpeg-extract --strip-components=1
+          sudo mv /tmp/ffmpeg-extract/bin/ffmpeg /usr/local/bin/ffmpeg
+          sudo mv /tmp/ffmpeg-extract/bin/ffprobe /usr/local/bin/ffprobe
+          sudo chmod +x /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
+          rm -rf /tmp/ffmpeg.tar.xz /tmp/ffmpeg-extract
+          ffmpeg -version | head -n 2
+
+      - name: Install system libraries for Playwright Chromium & espeak-ng
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq espeak-ng libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 \
+            libcups2t64 libdrm2 libdbus-1-3 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+            libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2 libsndfile1
+
+      - name: Cache Lemo-Opuscar library, Playwright Chromium & Kokoro ONNX voice model
+        id: cache-lemo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/lemo-opuscar
+            ~/.cache/ms-playwright
+          key: lemo-opuscar-v1-${{ runner.os }}
+
+      - name: Setup Lemo-Opuscar framework & Kokoro Voice Tier
+        run: |
+          set -e
+          LIB="$HOME/lemo-opuscar"
+          if [ ! -f "$LIB/AGENTS.md" ]; then
+            git clone --quiet --depth 1 --filter=blob:none --sparse --branch main https://github.com/lemomo-ai/lemo-opuscar.git "$LIB"
+            (cd "$LIB" && git sparse-checkout set --no-cone '/*' '!/styles/*/demo/' '!/styleboard/' '!/docs/readme/' '!/docs/cover.jpg' '!/styles/*/poster.jpg')
+          fi
+          cd "$LIB"
+          if [ ! -d "$LIB/node_modules/playwright-core" ]; then
+            npm install --no-audit --no-fund --loglevel=error
+          fi
+          node node_modules/playwright-core/cli.js install chromium-headless-shell
+          if [ ! -x "$LIB/.venv/bin/python" ]; then
+            python3 -m venv "$LIB/.venv"
+          fi
+          "$LIB/.venv/bin/pip" install --quiet --upgrade pip
+          "$LIB/.venv/bin/pip" install --quiet -r "$LIB/requirements.txt"
+          "$LIB/.venv/bin/pip" install --quiet kokoro-onnx espeakng-loader
+          if [ ! -f "$LIB/core/tts/kokoro-v1.0.onnx" ] || [ ! -f "$LIB/core/tts/voices-v1.0.bin" ]; then
+            sh "$LIB/tools/fetch.sh" voice
+          fi
+
+      - name: Install Stickman Free worker dependencies into Lemo-Opuscar venv
+        run: |
+          "$HOME/lemo-opuscar/.venv/bin/pip" install --quiet -r worker/requirements.txt
+
+      - name: Run Autonomous Stickman Explainer Video Pipeline
+        env:
+          LIB: /home/runner/lemo-opuscar
+          JOB_ID: ${{ inputs.job_id }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET_REPO: pearlyoscar/stickman-free
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          "$HOME/lemo-opuscar/.venv/bin/python" -u worker/generate_video.py

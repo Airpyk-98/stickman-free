@@ -1,0 +1,11 @@
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+.firebase/
+*firebase-adminsdk*.json
+serviceAccountKey.json
+build_jobs/
+__pycache__/
+*.pyc
+.venv/
+node_modules/

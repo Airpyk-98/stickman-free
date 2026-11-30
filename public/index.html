@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#F6F4EF">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>Stickman Free</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="app-root">
+
+    <!-- ===================== AUTH SCREEN (GOOGLE SIGN-IN) ===================== -->
+    <section id="auth-view" class="auth-view" aria-label="Sign in">
+      <div class="auth-shell">
+        <div class="brand-stage" aria-hidden="true">
+          <svg class="brand-mark" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect width="120" height="120" rx="28" fill="#F3F0EA"/>
+            <line x1="18" y1="94" x2="102" y2="94" stroke="#E2DDD2" stroke-width="5" stroke-linecap="round"/>
+            <circle cx="42" cy="36" r="10" fill="#EB4A2A" stroke="#EB4A2A" stroke-width="4.5"/>
+            <path d="M42 46 Q41 61 42 71" stroke="#EB4A2A" stroke-width="5" stroke-linecap="round"/>
+            <path d="M42 71 Q34 81 31 92 M42 71 Q49 81 51 92" stroke="#EB4A2A" stroke-width="5" stroke-linecap="round"/>
+            <circle cx="80" cy="38" r="10" fill="#F3F0EA" stroke="#24242C" stroke-width="4.5"/>
+            <path d="M80 48 Q81 62 80 72" stroke="#24242C" stroke-width="5" stroke-linecap="round"/>
+            <path d="M80 72 Q73 82 70 92 M80 72 Q87 82 90 92" stroke="#24242C" stroke-width="5" stroke-linecap="round"/>
+            <path d="M42 54 Q61 68 80 55" stroke="#EB4A2A" stroke-width="5" stroke-linecap="round"/>
+            <path d="M42 54 Q30 62 24 72" stroke="#EB4A2A" stroke-width="5" stroke-linecap="round"/>
+            <path d="M80 55 Q92 63 97 73" stroke="#24242C" stroke-width="5" stroke-linecap="round"/>
+          </svg>
+        </div>
+
+        <h1 class="auth-title">Stickman Free</h1>
+        <p class="auth-subtitle">Enter a title and duration. Autonomous Lemo-Opuscar stick-figure animation, Kokoro voiceover, and synced sound effects — rendered in the cloud.</p>
+
+        <button id="btn-google-signin" type="button" class="btn-google">
+          <svg class="google-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.09 3.56-5.16 3.56-8.86z"/>
+            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.87-3c-1.08.72-2.45 1.16-4.06 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.09A12 12 0 0 0 12 24z"/>
+            <path fill="#FBBC05" d="M5.28 14.29a7.18 7.18 0 0 1 0-4.58V6.62H1.29a12 12 0 0 0 0 10.76l3.99-3.09z"/>
+            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.62l3.99 3.09c.95-2.85 3.6-4.96 6.72-4.96z"/>
+          </svg>
+          <span>Continue with Google</span>
+        </button>
+
+        <p class="auth-footnote">Your NVIDIA NIM key, selected model, and rendered videos sync automatically across devices via Cloud Firestore.</p>
+        <p id="auth-error" class="inline-error hidden" role="alert"></p>
+      </div>
+    </section>
+
+    <!-- ===================== AUTHENTICATED IOS APP SHELL ===================== -->
+    <div id="main-shell" class="main-shell hidden">
+
+      <!-- Top iOS Navigation Bar -->
+      <header class="ios-nav-bar">
+        <div class="nav-title-group">
+          <h1 id="nav-screen-title" class="nav-large-title">Studio</h1>
+        </div>
+        <button id="btn-user-pill" type="button" class="user-pill" aria-label="Account settings">
+          <img id="user-avatar" class="user-avatar" src="" alt="" referrerpolicy="no-referrer">
+          <span id="user-initials" class="user-initials">SF</span>
+        </button>
+      </header>
+
+      <!-- Scrollable Content Viewport -->
+      <main class="viewport-scroll">
+
+        <!-- ==================== TAB 1: STUDIO ==================== -->
+        <section id="tab-studio" class="tab-panel active" aria-label="Studio">
+
+          <!-- Readiness notice when API key / model / bridge missing -->
+          <div id="setup-banner" class="notice-banner hidden" role="status">
+            <div class="notice-body">
+              <strong id="setup-banner-title">Finish setup in Settings</strong>
+              <p id="setup-banner-text">Add your NVIDIA NIM API key, load a model, and connect GitHub Actions to start rendering.</p>
+            </div>
+            <button id="btn-go-settings" type="button" class="btn-ghost-sm">Settings</button>
+          </div>
+
+          <!-- Active Job Live Strip -->
+          <div id="active-job-card" class="active-job-card hidden">
+            <div class="active-job-top">
+              <div class="active-job-info">
+                <span class="pulse-dot" aria-hidden="true"></span>
+                <span id="active-job-title" class="active-job-title">Rendering...</span>
+              </div>
+              <span id="active-job-pct" class="tabular-pct">0%</span>
+            </div>
+            <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="active-job-bar" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <p id="active-job-milestone" class="active-job-milestone">Queued on GitHub Actions...</p>
+            <div class="active-job-actions">
+              <button id="btn-open-logs" type="button" class="btn-secondary-sm">Inspect Logs</button>
+              <button id="btn-cancel-active" type="button" class="btn-danger-sm">Cancel Render</button>
+            </div>
+          </div>
+
+          <!-- Video Composer Group -->
+          <form id="studio-form" class="ios-group" novalidate>
+            <div class="ios-row ios-row-stack">
+              <label for="input-title" class="field-label">Video Title</label>
+              <textarea id="input-title" class="ios-textarea" rows="2" maxlength="300" placeholder="e.g. Why phantom traffic jams appear out of nowhere" required></textarea>
+            </div>
+
+            <div class="ios-row ios-row-stack">
+              <div class="field-header-inline">
+                <label class="field-label">Target Duration</label>
+                <span id="duration-word-hint" class="field-hint">~130 words · 1 min</span>
+              </div>
+              <div class="ios-segmented" role="radiogroup" aria-label="Target duration">
+                <button type="button" class="seg-btn active" data-dur="1">1m</button>
+                <button type="button" class="seg-btn" data-dur="2">2m</button>
+                <button type="button" class="seg-btn" data-dur="3">3m</button>
+                <button type="button" class="seg-btn" data-dur="5">5m</button>
+                <button type="button" class="seg-btn" data-dur="custom">Custom</button>
+              </div>
+              <div id="custom-dur-wrap" class="custom-dur-wrap hidden">
+                <input id="input-custom-dur" type="number" class="ios-input" min="0.5" max="10" step="0.5" value="1.5" inputmode="decimal" aria-label="Custom duration in minutes">
+                <span class="unit-label">minutes</span>
+              </div>
+            </div>
+
+            <div class="ios-row ios-row-split">
+              <label for="select-aspect" class="field-label-inline">Format</label>
+              <div class="ios-segmented ios-segmented-compact" role="radiogroup" aria-label="Aspect ratio">
+                <button type="button" class="seg-btn active" data-aspect="16:9">16:9</button>
+                <button type="button" class="seg-btn" data-aspect="9:16">9:16</button>
+              </div>
+            </div>
+
+            <div class="ios-row ios-row-split">
+              <label for="select-voice" class="field-label-inline">Kokoro Voice</label>
+              <select id="select-voice" class="ios-select">
+                <option value="af_heart">Heart (US Warm)</option>
+                <option value="af_bella">Bella (US Crisp)</option>
+                <option value="am_michael">Michael (US Deep)</option>
+                <option value="bm_george">George (UK Classic)</option>
+                <option value="bf_emma">Emma (UK Clear)</option>
+              </select>
+            </div>
+
+            <div class="ios-row ios-row-split">
+              <span class="field-label-inline">Active Model</span>
+              <button id="btn-model-shortcut" type="button" class="row-value-btn">
+                <span id="studio-model-label" class="row-value-text">Not selected</span>
+                <svg class="chevron-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+            </div>
+
+            <div class="form-cta-wrap">
+              <button id="btn-generate" type="submit" class="btn-primary">
+                <span class="btn-label">Generate Stickman Video</span>
+                <span class="btn-spinner hidden" aria-hidden="true"></span>
+              </button>
+              <p id="studio-error" class="inline-error hidden" role="alert"></p>
+            </div>
+          </form>
+
+          <!-- Rendered Library -->
+          <div class="section-header">
+            <h2 class="section-title">Library</h2>
+            <span id="library-count" class="section-meta">0 videos</span>
+          </div>
+
+          <div id="library-empty" class="empty-state">
+            <p class="empty-title">No videos rendered yet</p>
+            <p class="empty-sub">Your finished stick-figure explainers will appear here with instant playback and shareable Hugging Face links.</p>
+          </div>
+
+          <div id="library-list" class="library-list"></div>
+        </section>
+
+        <!-- ==================== TAB 2: LOGS ==================== -->
+        <section id="tab-logs" class="tab-panel" aria-label="Logs">
+          <div id="logs-empty" class="empty-state">
+            <p class="empty-title">No render jobs yet</p>
+            <p class="empty-sub">Start a video in Studio to watch live progress, script generation, Kokoro TTS, and frame rendering stream in real time.</p>
+          </div>
+
+          <div id="logs-content" class="hidden">
+            <div id="job-chips" class="job-chips" role="tablist" aria-label="Recent jobs"></div>
+
+            <div class="ios-group log-status-card">
+              <div class="log-head">
+                <div>
+                  <h2 id="log-job-title" class="log-job-title">Job Title</h2>
+                  <p id="log-job-meta" class="log-job-meta">1 min · 16:9</p>
+                </div>
+                <span id="log-status-badge" class="status-badge">Queued</span>
+              </div>
+
+              <div class="progress-row">
+                <div class="progress-track">
+                  <div id="log-progress-bar" class="progress-fill" style="width: 0%"></div>
+                </div>
+                <span id="log-progress-pct" class="tabular-pct">0%</span>
+              </div>
+
+              <p id="log-milestone" class="log-milestone">Waiting for worker...</p>
+
+              <div class="log-actions">
+                <button id="btn-log-cancel" type="button" class="btn-danger-sm hidden">Cancel Execution</button>
+                <button id="btn-log-copy" type="button" class="btn-secondary-sm hidden">Copy Video URL</button>
+                <a id="btn-log-open" class="btn-secondary-sm hidden" target="_blank" rel="noopener noreferrer">Open Video</a>
+                <button id="btn-log-delete" type="button" class="btn-ghost-danger-sm hidden">Delete</button>
+              </div>
+            </div>
+
+            <!-- Live Video Preview inside Logs when completed -->
+            <div id="log-video-wrap" class="ios-group log-video-wrap hidden">
+              <video id="log-video-player" class="video-player" controls playsinline preload="metadata"></video>
+            </div>
+
+            <!-- Auto-scrolling Live Console -->
+            <div class="section-header">
+              <h2 class="section-title">Live Console</h2>
+              <span id="log-line-count" class="section-meta">0 events</span>
+            </div>
+            <div id="console-box" class="console-box" aria-live="polite"></div>
+
+            <!-- Generated Script Preview -->
+            <div id="script-preview-wrap" class="hidden">
+              <div class="section-header">
+                <h2 class="section-title">Generated Script</h2>
+              </div>
+              <pre id="script-preview" class="script-preview"></pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 3: SETTINGS ==================== -->
+        <section id="tab-settings" class="tab-panel" aria-label="Settings">
+
+          <!-- Account Card -->
+          <div class="ios-group account-card">
+            <div class="account-row">
+              <img id="settings-avatar" class="account-avatar" src="" alt="" referrerpolicy="no-referrer">
+              <div class="account-meta">
+                <div id="settings-name" class="account-name">Signed In</div>
+                <div id="settings-email" class="account-email">user@example.com</div>
+              </div>
+              <button id="btn-signout" type="button" class="btn-ghost-sm">Sign Out</button>
+            </div>
+          </div>
+
+          <!-- NVIDIA NIM Settings (Synced in Firestore across devices) -->
+          <div class="section-header">
+            <h2 class="section-title">NVIDIA NIM Engine</h2>
+            <span class="section-meta">Synced to cloud</span>
+          </div>
+
+          <div class="ios-group">
+            <div class="ios-row ios-row-stack">
+              <label for="input-nvidia-key" class="field-label">NVIDIA NIM API Key</label>
+              <div class="secret-field">
+                <input id="input-nvidia-key" type="password" class="ios-input mono-input" placeholder="nvapi-..." autocomplete="off" spellcheck="false">
+                <button id="btn-toggle-nvidia" type="button" class="btn-eye" aria-label="Show or hide NVIDIA API key">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>
+                    <circle cx="12" cy="12" r="3"/>
+                  </svg>
+                </button>
+              </div>
+              <p class="field-helper">Stored securely in your private Firestore profile so switching devices keeps your key and model ready.</p>
+            </div>
+
+            <div class="ios-row ios-row-actions">
+              <button id="btn-load-models" type="button" class="btn-primary">
+                <span class="btn-label">Save Key &amp; Load Available Models</span>
+                <span class="btn-spinner hidden" aria-hidden="true"></span>
+              </button>
+              <p id="models-status" class="field-helper" aria-live="polite"></p>
+            </div>
+          </div>
+
+          <!-- Model Picker -->
+          <div class="section-header">
+            <h2 class="section-title">Select Model</h2>
+            <span id="models-count" class="section-meta">0 loaded</span>
+          </div>
+
+          <div class="ios-group">
+            <div class="ios-row ios-row-stack">
+              <input id="input-model-search" type="search" class="ios-input" placeholder="Search NVIDIA NIM models (e.g. deepseek, llama, qwen)..." autocomplete="off">
+            </div>
+
+            <div id="models-list" class="models-list" role="radiogroup" aria-label="Available NVIDIA NIM models">
+              <div class="models-empty">Save your NVIDIA NIM key and tap Load Available Models.</div>
+            </div>
+
+            <div class="ios-row ios-row-actions">
+              <button id="btn-save-model" type="button" class="btn-secondary-full" disabled>Save Selected Model</button>
+            </div>
+          </div>
+
+          <!-- GitHub Actions Compute Bridge -->
+          <div class="section-header">
+            <h2 class="section-title">GitHub Actions Server</h2>
+            <span id="bridge-status" class="section-meta">Airpyk-98/stickman-free</span>
+          </div>
+
+          <div class="ios-group">
+            <div class="ios-row ios-row-stack">
+              <label for="input-gh-repo" class="field-label">Worker Repository</label>
+              <input id="input-gh-repo" type="text" class="ios-input mono-input" value="Airpyk-98/stickman-free" spellcheck="false">
+            </div>
+            <div class="ios-row ios-row-stack">
+              <label for="input-gh-pat" class="field-label">GitHub Workflow Token</label>
+              <div class="secret-field">
+                <input id="input-gh-pat" type="password" class="ios-input mono-input" placeholder="ghp_... (workflow dispatch access)" autocomplete="off" spellcheck="false">
+                <button id="btn-toggle-gh" type="button" class="btn-eye" aria-label="Show or hide GitHub token">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>
+                    <circle cx="12" cy="12" r="3"/>
+                  </svg>
+                </button>
+              </div>
+              <p class="field-helper">Triggers GitHub Actions compute runners directly from any device. Saved persistently in your Firestore profile.</p>
+            </div>
+            <div class="ios-row ios-row-actions">
+              <button id="btn-save-bridge" type="button" class="btn-secondary-full">Save Server Connection</button>
+            </div>
+          </div>
+
+        </section>
+
+      </main>
+
+      <!-- Bottom iOS Translucent Tab Bar -->
+      <nav class="ios-tab-bar" role="tablist" aria-label="Primary navigation">
+        <button type="button" class="tab-item active" data-tab="studio" role="tab" aria-selected="true">
+          <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="3"/>
+            <polygon points="10 9.5 15.5 12 10 14.5 10 9.5" fill="currentColor" stroke="none"/>
+          </svg>
+          <span class="tab-label">Studio</span>
+        </button>
+
+        <button type="button" class="tab-item" data-tab="logs" role="tab" aria-selected="false">
+          <span class="tab-icon-wrap">
+            <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="4 17 10 11 4 5"/>
+              <line x1="12" y1="19" x2="20" y2="19"/>
+            </svg>
+            <span id="logs-tab-dot" class="tab-dot hidden" aria-hidden="true"></span>
+          </span>
+          <span class="tab-label">Logs</span>
+        </button>
+
+        <button type="button" class="tab-item" data-tab="settings" role="tab" aria-selected="false">
+          <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3.2"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          <span class="tab-label">Settings</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- iOS Dynamic Island / Top Toast -->
+    <div id="toast" class="ios-toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

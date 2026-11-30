@@ -1,0 +1,407 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — "Stickman Free" Firebase App
+// ===============================================================
+//
+// Authentication:
+//   - End users authenticate via Firebase Auth (Google Sign-In).
+//   - GitHub Actions workers authenticate server-side via Firebase
+//     Admin SDK (bypasses Security Rules).
+//
+// 1. Subcollection: users/{userId}/settings/{docId}
+//    Allowed Document IDs: 'config', 'models_cache'
+//    Access: Strictly owner-only (request.auth.uid == userId).
+//            Contains sensitive user secrets (API keys / PATs) —
+//            NEVER readable or writable by any other user.
+//
+//    Document: users/{userId}/settings/config
+//    Fields (all optional to support merge writes, strictly typed & bounded):
+//      - nvidia_api_key: string | null (<= 512 chars) - User's NVIDIA NIM API key
+//      - selected_model: string | null (<= 256 chars) - Selected NIM model ID
+//      - github_pat: string | null (<= 512 chars) - GitHub PAT for workflow dispatch
+//      - github_repo: string | null (<= 256 chars) - Optional target owner/repo
+//      - voice: string | null (<= 64 chars) - Preferred Kokoro TTS voice ID
+//      - aspect_ratio: string | null ('16:9' | '9:16' | '1:1' | '4:5')
+//      - fps: number | null (12..60) - Optional frame rate preference
+//      - created_at: timestamp | ISO string (<= 64 chars) | null
+//      - updated_at: timestamp | ISO string (<= 64 chars) | null
+//
+//    Document: users/{userId}/settings/models_cache
+//    Fields (written by GitHub Actions worker and/or owner client):
+//      - models: list | null (<= 2000 model objects) - Cached NVIDIA NIM models
+//      - status: string | null ('idle' | 'loading' | 'ready' | 'error')
+//      - error: string | null (<= 2000 chars) - Last fetch error message
+//      - count: number | null (0..2000) - Count of cached models
+//      - updated_at: timestamp | ISO string (<= 64 chars) | null
+//
+// 2. Collection: automations/{jobId}
+//    Document ID: Auto-generated or client-assigned job ID
+//    Queries Supported:
+//      - where('uid', '==', request.auth.uid) + orderBy('created_at', 'desc')
+//    Fields:
+//      - uid: string (required, immutable, == request.auth.uid, 1..128 chars)
+//      - title: string (required, immutable, 1..300 chars)
+//      - duration_minutes: number (required, immutable, 0.5..15)
+//      - status: string (required; 'queued' on create; valid enum on update)
+//      - cancel_requested: bool (required; false on create; true-only toggle on update)
+//      - voice: string | null (optional, immutable, <= 64 chars)
+//      - aspect_ratio: string | null (optional, immutable, '16:9'|'9:16'|'1:1'|'4:5')
+//      - fps: number | null (optional, immutable, 12..60)
+//      - model: string | null (optional, immutable, <= 256 chars)
+//      - progress: number | null (optional, 0 on create, immutable by client, 0..100)
+//      - current_milestone: string | null (optional, <= 500 chars)
+//      - logs: list | null (optional, <= 200 log entries, strings <= 1000 chars)
+//      - created_at: timestamp | ISO string | null (optional, immutable)
+//      - updated_at: timestamp | ISO string | null (optional)
+//      - github_run_id: string | int | null (worker-populated, null/absent on create, immutable by client)
+//      - script_preview: string | null (worker-populated, <= 5000 chars, null/absent on create, immutable by client)
+//      - asset_url: string | null (worker-populated https/http URL <= 1024 chars, null/absent on create, immutable by client)
+//      - poster_url: string | null (worker-populated https/http URL <= 1024 chars, null/absent on create, immutable by client)
+//      - srt_url: string | null (worker-populated https/http URL <= 1024 chars, null/absent on create, immutable by client)
+//      - asset_type: string | null (worker-populated <= 32 chars, immutable by client)
+//      - actual_duration_seconds: number | null (worker-populated 0..7200, null/absent on create, immutable by client)
+//      - scene_count: number | null (worker-populated 0..500, null/absent on create, immutable by client)
+//      - error: string | null (worker-populated <= 2000 chars, null/absent on create, immutable by client)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request comes from an authenticated Firebase Auth user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path-scoped user resource
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the authenticated user owns the existing document via its uid field
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.uid == request.auth.uid;
+    }
+
+    // Verify uid matches authenticated user on create
+    function uidUnchanged() {
+      return ('uid' in request.resource.data) &&
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is never modified on update
+    function uidNotModified() {
+      return ('uid' in request.resource.data) &&
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist on the resulting document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only allowed schema keys
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate string URL format (http:// or https://) with bounded length
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 1024 &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    // Validate ISO 8601 date string format with bounded length
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() <= 64 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$");
+    }
+
+    // Validate either a Firestore timestamp or an ISO 8601 date string
+    function isValidTimestampOrDate(val) {
+      return val is timestamp || isValidDateString(val);
+    }
+
+    // Validate an optional nullable string within bounds
+    function isValidOptionalNullableString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // Validate an optional nullable URL
+    function isValidOptionalNullableUrl(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidUrl(data[field]);
+    }
+
+    // Validate an optional nullable number within [minVal, maxVal]
+    function isValidOptionalNullableNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    // Validate an optional nullable timestamp or ISO date string
+    function isValidOptionalNullableTimestampOrDate(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidTimestampOrDate(data[field]);
+    }
+
+    // Validate an optional nullable enum string
+    function isValidOptionalNullableEnum(data, field, allowedValues) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field] in allowedValues);
+    }
+
+    // Validate that a field is either absent or explicitly null (used to prevent
+    // client spoofing of worker-populated fields during job creation)
+    function isAbsentOrNull(data, field) {
+      return !(field in data) || data[field] == null;
+    }
+
+    // Validate a bounded list of log strings (inspects boundary elements for type & length)
+    function isValidLogsList(data) {
+      return !('logs' in data) ||
+        data.logs == null ||
+        (
+          data.logs is list &&
+          data.logs.size() <= 200 &&
+          (
+            data.logs.size() == 0 ||
+            (
+              data.logs[0] is string &&
+              data.logs[0].size() <= 1000 &&
+              data.logs[data.logs.size() - 1] is string &&
+              data.logs[data.logs.size() - 1].size() <= 1000
+            )
+          )
+        );
+    }
+
+    // Validate a bounded list of cached NVIDIA NIM model objects
+    function isValidModelsList(data) {
+      return !('models' in data) ||
+        data.models == null ||
+        (
+          data.models is list &&
+          data.models.size() <= 2000 &&
+          (
+            data.models.size() == 0 ||
+            (
+              data.models[0] is map &&
+              data.models[0].keys().size() <= 10 &&
+              data.models[data.models.size() - 1] is map &&
+              data.models[data.models.size() - 1].keys().size() <= 10
+            )
+          )
+        );
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidConfigDoc(data) {
+      let allowedKeys = [
+        'nvidia_api_key',
+        'selected_model',
+        'github_pat',
+        'github_repo',
+        'voice',
+        'aspect_ratio',
+        'fps',
+        'created_at',
+        'updated_at'
+      ];
+      return hasOnlyAllowedFields(allowedKeys) &&
+        isValidOptionalNullableString(data, 'nvidia_api_key', 512) &&
+        isValidOptionalNullableString(data, 'selected_model', 256) &&
+        isValidOptionalNullableString(data, 'github_pat', 512) &&
+        isValidOptionalNullableString(data, 'github_repo', 256) &&
+        isValidOptionalNullableString(data, 'voice', 64) &&
+        isValidOptionalNullableEnum(data, 'aspect_ratio', ['16:9', '9:16', '1:1', '4:5']) &&
+        isValidOptionalNullableNumber(data, 'fps', 12, 60) &&
+        isValidOptionalNullableTimestampOrDate(data, 'created_at') &&
+        isValidOptionalNullableTimestampOrDate(data, 'updated_at');
+    }
+
+    function isValidModelsCacheDoc(data) {
+      let allowedKeys = [
+        'models',
+        'status',
+        'error',
+        'count',
+        'updated_at'
+      ];
+      return hasOnlyAllowedFields(allowedKeys) &&
+        isValidModelsList(data) &&
+        isValidOptionalNullableEnum(data, 'status', ['idle', 'loading', 'ready', 'error']) &&
+        isValidOptionalNullableString(data, 'error', 2000) &&
+        isValidOptionalNullableNumber(data, 'count', 0, 2000) &&
+        isValidOptionalNullableTimestampOrDate(data, 'updated_at');
+    }
+
+    function isValidSettingsDoc(docId, data) {
+      return (docId == 'config' && isValidConfigDoc(data)) ||
+        (docId == 'models_cache' && isValidModelsCacheDoc(data));
+    }
+
+    function isValidAutomation(data) {
+      let requiredKeys = [
+        'uid',
+        'title',
+        'duration_minutes',
+        'status',
+        'cancel_requested'
+      ];
+      let allowedKeys = [
+        'uid',
+        'title',
+        'duration_minutes',
+        'status',
+        'cancel_requested',
+        'voice',
+        'aspect_ratio',
+        'fps',
+        'model',
+        'progress',
+        'current_milestone',
+        'logs',
+        'created_at',
+        'updated_at',
+        'github_run_id',
+        'script_preview',
+        'asset_url',
+        'poster_url',
+        'srt_url',
+        'asset_type',
+        'actual_duration_seconds',
+        'scene_count',
+        'error'
+      ];
+      let validStatuses = [
+        'queued',
+        'running',
+        'cancelling',
+        'cancelled',
+        'completed',
+        'failed'
+      ];
+      return hasRequiredFields(requiredKeys) &&
+        hasOnlyAllowedFields(allowedKeys) &&
+        data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 300 &&
+        data.duration_minutes is number &&
+        data.duration_minutes >= 0.5 && data.duration_minutes <= 15 &&
+        data.status is string && data.status in validStatuses &&
+        data.cancel_requested is bool &&
+        isValidOptionalNullableString(data, 'voice', 64) &&
+        isValidOptionalNullableEnum(data, 'aspect_ratio', ['16:9', '9:16', '1:1', '4:5']) &&
+        isValidOptionalNullableNumber(data, 'fps', 12, 60) &&
+        isValidOptionalNullableString(data, 'model', 256) &&
+        isValidOptionalNullableNumber(data, 'progress', 0, 100) &&
+        isValidOptionalNullableString(data, 'current_milestone', 500) &&
+        isValidLogsList(data) &&
+        isValidOptionalNullableTimestampOrDate(data, 'created_at') &&
+        isValidOptionalNullableTimestampOrDate(data, 'updated_at') &&
+        (
+          !('github_run_id' in data) ||
+          data.github_run_id == null ||
+          (data.github_run_id is string && data.github_run_id.size() <= 64) ||
+          data.github_run_id is int
+        ) &&
+        isValidOptionalNullableString(data, 'script_preview', 5000) &&
+        isValidOptionalNullableUrl(data, 'asset_url') &&
+        isValidOptionalNullableUrl(data, 'poster_url') &&
+        isValidOptionalNullableUrl(data, 'srt_url') &&
+        isValidOptionalNullableString(data, 'asset_type', 32) &&
+        isValidOptionalNullableNumber(data, 'actual_duration_seconds', 0, 7200) &&
+        isValidOptionalNullableNumber(data, 'scene_count', 0, 500) &&
+        isValidOptionalNullableString(data, 'error', 2000);
+    }
+
+    function isValidAutomationCreate(data) {
+      return isValidAutomation(data) &&
+        data.status == 'queued' &&
+        data.cancel_requested == false &&
+        (!('progress' in data) || data.progress == null || data.progress == 0) &&
+        isAbsentOrNull(data, 'github_run_id') &&
+        isAbsentOrNull(data, 'script_preview') &&
+        isAbsentOrNull(data, 'asset_url') &&
+        isAbsentOrNull(data, 'poster_url') &&
+        isAbsentOrNull(data, 'srt_url') &&
+        isAbsentOrNull(data, 'actual_duration_seconds') &&
+        isAbsentOrNull(data, 'scene_count') &&
+        isAbsentOrNull(data, 'error');
+    }
+
+    function isValidAutomationUpdate() {
+      let allowedMutableKeys = [
+        'cancel_requested',
+        'status',
+        'current_milestone',
+        'updated_at',
+        'logs'
+      ];
+      let prevStatus = resource.data.status;
+      let nextStatus = request.resource.data.status;
+      let validStatusTransition =
+        // Status unchanged (e.g. setting cancel_requested: true or appending a log)
+        nextStatus == prevStatus ||
+        // User cancels an active job
+        (prevStatus in ['queued', 'running', 'cancelling'] && nextStatus in ['cancelling', 'cancelled']) ||
+        // Client marks a newly queued job as failed if GitHub workflow dispatch fails
+        (prevStatus == 'queued' && nextStatus == 'failed');
+      let validCancelTransition =
+        request.resource.data.cancel_requested == resource.data.cancel_requested ||
+        request.resource.data.cancel_requested == true;
+
+      return isValidAutomation(request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowedMutableKeys) &&
+        validStatusTransition &&
+        validCancelTransition;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Per-user private settings & cached NVIDIA NIM model catalog
+    match /users/{userId}/settings/{docId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidSettingsDoc(docId, request.resource.data);
+      allow update: if isOwner(userId) && isValidSettingsDoc(docId, request.resource.data);
+      allow delete: if isOwner(userId) && docId in ['config', 'models_cache'];
+    }
+
+    // Video generation jobs (created & cancelled by owner; processed live by GitHub Actions Admin SDK)
+    match /automations/{jobId} {
+      allow read: if isDocOwner();
+      allow create: if isAuthenticated() &&
+        uidUnchanged() &&
+        isValidAutomationCreate(request.resource.data);
+      allow update: if isDocOwner() &&
+        uidNotModified() &&
+        isValidAutomationUpdate();
+      allow delete: if isDocOwner();
+    }
+
+    // ===============================================================
+    // Default Deny — Reject all other paths and operations
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

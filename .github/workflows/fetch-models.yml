@@ -1,0 +1,32 @@
+name: Fetch NVIDIA NIM Models
+
+on:
+  workflow_dispatch:
+    inputs:
+      uid:
+        description: "Firebase Auth UID of the user requesting model list"
+        required: true
+        type: string
+
+jobs:
+  fetch-models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install lightweight dependencies
+        run: pip install --quiet firebase-admin requests
+
+      - name: Query NVIDIA NIM /v1/models and sync to Firestore
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          TARGET_UID: ${{ inputs.uid }}
+        run: python worker/fetch_models.py

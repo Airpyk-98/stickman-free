@@ -1,0 +1,1145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stickman Free — Lemo-Opuscar Stick-figure Explainer</title>
+<style>
+@font-face {
+  font-family: 'Jost';
+  src: url('fonts/Jost.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+}
+html, body {
+  margin: 0;
+  padding: 0;
+  background: #F3F0EA;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+}
+canvas {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// =============================================================================
+// Lemo-Opuscar Stick-figure Explainer Engine (Autonomously Choreographed)
+// Strictly adheres to styles/stick-explainer/STYLE.md:
+//   - Warm matte paper (#F3F0EA) with subtle ±3 grain, drawn once & reused
+//   - Single ink (#24242C), one warm red-orange accent (#EB4A2A) for meaning
+//   - Even-hose quadratic curve limbs (no polylines), damped spring physics
+//   - Tangent-continuous joined hands, liquid-in-tube accent pulse
+//   - Log-space world camera, Swiss editorial left-aligned Jost typography
+//   - Bottom-left subtitle bar with 4px accent strip, no box
+//   - Deterministic render(t) + window.EV + window.DUR + window.READY
+// =============================================================================
+
+const STORYBOARD = /*__STORYBOARD_JSON__*/null;
+
+const W = window.innerWidth || 1920;
+const H = window.innerHeight || 1080;
+const IS_PORTRAIT = H > W;
+const SCALE_UI = IS_PORTRAIT ? (W / 1080) : (W / 1920);
+const MARGIN_X = IS_PORTRAIT ? 84 : 124;
+
+const cv = document.getElementById('c');
+cv.width = W;
+cv.height = H;
+const g = cv.getContext('2d');
+
+const C = {
+  paper: '#F3F0EA',
+  ink: '#24242C',
+  mute: '#9C978C',
+  tint: '#E2DDD2',
+  sig: '#EB4A2A',
+  soft: '#F4C3B4',
+  globe: '#E9E4DA'
+};
+
+const LW = 7;
+const GUIDE = 3;
+const EN = 'Jost, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+const TAU = Math.PI * 2;
+
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const seg = (t, a, b) => (b <= a ? (t >= a ? 1 : 0) : clamp((t - a) / (b - a)));
+const ss = t => { t = clamp(t); return t * t * (3 - 2 * t); };
+const eo = x => { x = clamp(x); return 1 - Math.pow(1 - x, 3); };
+const eio = x => { x = clamp(x); return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+const bell = (t, a, b) => { const u = seg(t, a, b); return Math.sin(Math.PI * u) ** 2; };
+const lerpZ = (a, b, u) => Math.exp(lerp(Math.log(Math.max(1e-4, a)), Math.log(Math.max(1e-4, b)), clamp(u)));
+const L2D = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
+const V = {
+  add: (a, b) => [a[0] + b[0], a[1] + b[1]],
+  sub: (a, b) => [a[0] - b[0], a[1] - b[1]],
+  mul: (a, k) => [a[0] * k, a[1] * k],
+  len: a => Math.hypot(a[0], a[1]),
+  norm: a => { const l = Math.hypot(a[0], a[1]) || 1; return [a[0] / l, a[1] / l]; }
+};
+
+function mulberry(a) {
+  return function () {
+    a |= 0;
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function hex(h) { return [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)); }
+function mix(a, b, t) {
+  const A = hex(a), B = hex(b), u = clamp(t);
+  return 'rgb(' + A.map((v, i) => Math.round(lerp(v, B[i], u))).join(',') + ')';
+}
+function popS(tau, w = 17, z = 0.45) {
+  if (tau <= 0) return 0;
+  const wd = w * Math.sqrt(1 - z * z);
+  return 1 - Math.exp(-z * w * tau) * (Math.cos(wd * tau) + (z * w / wd) * Math.sin(wd * tau));
+}
+
+// ---------------- Paper: warm matte grain (±3 levels), drawn once ----------------
+let paperC = null;
+function paper() {
+  if (!paperC) {
+    paperC = document.createElement('canvas');
+    paperC.width = W;
+    paperC.height = H;
+    const x = paperC.getContext('2d');
+    x.fillStyle = C.paper;
+    x.fillRect(0, 0, W, H);
+    const id = x.getImageData(0, 0, W, H);
+    const d = id.data;
+    const r = mulberry(11);
+    for (let i = 0; i < d.length; i += 4) {
+      const n = (r() + r() - 1) * 3.2;
+      d[i] += n; d[i + 1] += n; d[i + 2] += n;
+    }
+    x.putImageData(id, 0, 0);
+  }
+  g.drawImage(paperC, 0, 0);
+}
+
+// ---------------- Lemo-Opuscar Stickman Skeleton & Even-Hose Renderer ----------------
+const GEO = { thigh: 0.215, shin: 0.215, hipH: 0.42, spine: 0.285, sh: 0.065, upper: 0.18, fore: 0.155, headR: 0.112, stance: 0.09 };
+const HOSE = { w: 8, head: 7.5, k: 0.8 };
+function rest() {
+  return {
+    hx: 0, hy: 0, lean: 0, bend: 0, head: 0,
+    la: -0.56, lb: 0.24, ra: 0.56, rb: -0.24,
+    lfx: 0, lfy: 0, rfx: 0, rfy: 0, hdx: 0, hdy: 0
+  };
+}
+const UP = { la: -2.25, lb: -0.5, ra: 2.25, rb: 0.5 };
+const dirv = a => [Math.sin(a), Math.cos(a)];
+
+function ik(Hp, F, L1, L2, side) {
+  let dx = F[0] - Hp[0], dy = F[1] - Hp[1], d = Math.hypot(dx, dy) || 1e-6;
+  const m = (L1 + L2) * 0.9995;
+  if (d > m) { F = [Hp[0] + dx / d * m, Hp[1] + dy / d * m]; dx = F[0] - Hp[0]; dy = F[1] - Hp[1]; d = m; }
+  const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+  const px = Hp[0] + a * dx / d, py = Hp[1] + a * dy / d;
+  let nx = -dy / d, ny = dx / d;
+  if (nx * side < 0) { nx = -nx; ny = -ny; }
+  return [[px + nx * h, py + ny * h], F];
+}
+
+function joints(f, p) {
+  const S = f.S, bx = f.x, gy = f.gy, prof = !!f.prof, face = f.face || 1;
+  const Hp = [bx + p.hx * S, gy - (GEO.hipH - p.hy) * S];
+  const sd = dirv(Math.PI - p.lean);
+  const N = [Hp[0] + sd[0] * GEO.spine * S, Hp[1] + sd[1] * GEO.spine * S];
+  const mid = [(Hp[0] + N[0]) / 2, (Hp[1] + N[1]) / 2];
+  const perp = [-sd[1], sd[0]];
+  const Cc = [mid[0] + perp[0] * p.bend * S, mid[1] + perp[1] * p.bend * S];
+  const u = 1 - GEO.sh / GEO.spine;
+  const Sh = [
+    (1 - u) * (1 - u) * Hp[0] + 2 * (1 - u) * u * Cc[0] + u * u * N[0],
+    (1 - u) * (1 - u) * Hp[1] + 2 * (1 - u) * u * Cc[1] + u * u * N[1]
+  ];
+  const lag = clamp((p.hdx || 0) / GEO.headR * 0.9, -0.35, 0.35);
+  const hd = dirv(Math.PI - (p.lean + p.head + lag));
+  const hr = GEO.headR * S;
+  const Hd = [N[0] + hd[0] * hr, N[1] + hd[1] * hr];
+  const arm = (a, b) => {
+    const e = dirv(a), E = [Sh[0] + e[0] * GEO.upper * S, Sh[1] + e[1] * GEO.upper * S];
+    const w = dirv(a + b);
+    return [E, [E[0] + w[0] * GEO.fore * S, E[1] + w[1] * GEO.fore * S]];
+  };
+  const st = prof ? 0 : GEO.stance;
+  const footL = [bx + (-st + p.lfx) * S, gy - p.lfy * S];
+  const footR = [bx + (st + p.rfx) * S, gy - p.rfy * S];
+  const kL = prof ? face : -1, kR = prof ? face : 1;
+  return {
+    Hp, N, Cc, Sh, Hd,
+    aL: arm(p.la, p.lb),
+    aR: arm(p.ra, p.rb),
+    lL: ik(Hp, footL, GEO.thigh * S, GEO.shin * S, kL),
+    lR: ik(Hp, footR, GEO.thigh * S, GEO.shin * S, kR)
+  };
+}
+
+function ctrl(A, B, E, k) {
+  const m = [(A[0] + E[0]) / 2, (A[1] + E[1]) / 2];
+  return [B[0] + (B[0] - m[0]) * k, B[1] + (B[1] - m[1]) * k];
+}
+const qpt = (A, Q, E, t) => {
+  const s = 1 - t;
+  return [s * s * A[0] + 2 * s * t * Q[0] + t * t * E[0], s * s * A[1] + 2 * s * t * Q[1] + t * t * E[1]];
+};
+const qder = (A, Q, E, t) => [2 * (1 - t) * (Q[0] - A[0]) + 2 * t * (E[0] - Q[0]), 2 * (1 - t) * (Q[1] - A[1]) + 2 * t * (E[1] - Q[1])];
+function quadPts(A, Q, E, n = 16) { const o = []; for (let i = 0; i <= n; i++) o.push(qpt(A, Q, E, i / n)); return o; }
+function polyLen(P) { let L = 0; for (let i = 1; i < P.length; i++) L += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]); return L; }
+function strokePoly(P, upto) {
+  if (upto <= 0 || P.length < 2) return;
+  g.beginPath(); g.moveTo(P[0][0], P[0][1]);
+  let L = 0;
+  for (let i = 1; i < P.length; i++) {
+    const s = Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
+    if (L + s >= upto) {
+      const u = s > 1e-6 ? (upto - L) / s : 0;
+      g.lineTo(lerp(P[i - 1][0], P[i][0], u), lerp(P[i - 1][1], P[i][1], u));
+      break;
+    }
+    g.lineTo(P[i][0], P[i][1]);
+    L += s;
+  }
+  g.stroke();
+}
+
+function figure(f, p) {
+  const S = f.S;
+  if (S <= 1) return null;
+  const j = joints(f, p);
+  const col = f.col || C.ink;
+  const fill = f.fill || C.paper;
+  const sc = (f.lws != null ? f.lws : clamp(Math.sqrt(S / 380), 0.6, 1.05)) * (f.lwk != null ? f.lwk : 1);
+  const lw = Math.max(1.6, HOSE.w * sc);
+  const headLw = Math.max(1.6, HOSE.head * sc);
+
+  g.save();
+  g.strokeStyle = col;
+  g.fillStyle = col;
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  g.lineWidth = lw;
+  g.beginPath();
+  for (const [K, F] of [j.lL, j.lR]) {
+    const Q = ctrl(j.Hp, K, F, HOSE.k);
+    g.moveTo(j.Hp[0], j.Hp[1]);
+    g.quadraticCurveTo(Q[0], Q[1], F[0], F[1]);
+  }
+  g.moveTo(j.Hp[0], j.Hp[1]);
+  g.quadraticCurveTo(j.Cc[0], j.Cc[1], j.N[0], j.N[1]);
+  [j.aL, j.aR].forEach(([El, Hn], ai) => {
+    if ((ai === 0 && f.noL) || (ai === 1 && f.noR)) return;
+    const Q = ctrl(j.Sh, El, Hn, HOSE.k);
+    g.moveTo(j.Sh[0], j.Sh[1]);
+    g.quadraticCurveTo(Q[0], Q[1], Hn[0], Hn[1]);
+  });
+  g.stroke();
+
+  g.beginPath();
+  g.arc(j.Hd[0], j.Hd[1], GEO.headR * S, 0, TAU);
+  g.fillStyle = fill;
+  g.fill();
+  g.lineWidth = headLw;
+  g.stroke();
+  g.restore();
+  return j;
+}
+
+function idle(seed, t) {
+  const p = rest(), ph = seed * 1.93 + 0.4;
+  p.hx += 0.004 * Math.sin(t * 1.25 + ph);
+  p.lean += 0.012 * Math.sin(t * 1.05 + ph * 1.3);
+  p.hy += 0.004 * (0.5 + 0.5 * Math.sin(t * 2.1 + ph));
+  p.la -= 0.03 * Math.sin(t * 1.5 + ph);
+  p.ra += 0.03 * Math.sin(t * 1.5 + ph + 0.7);
+  p.head += 0.05 * Math.sin(t * 0.7 + ph * 2.1);
+  return p;
+}
+
+function walkPose(ph, k = 1) {
+  const p = rest(), A = 0.16 * k;
+  p.lfx = A * Math.sin(ph); p.rfx = -A * Math.sin(ph);
+  p.lfy = 0.045 * k * Math.max(0, Math.cos(ph));
+  p.rfy = 0.045 * k * Math.max(0, -Math.cos(ph));
+  p.hy = 0.012 + 0.012 * Math.abs(Math.cos(ph));
+  p.lean = 0.07 * k; p.bend = -0.01; p.head = 0.04;
+  p.la = -0.75 * k * Math.sin(ph); p.lb = 0.55 + 0.25 * Math.sin(ph);
+  p.ra = 0.75 * k * Math.sin(ph); p.rb = 0.55 - 0.25 * Math.sin(ph);
+  return p;
+}
+
+function brakePose() {
+  const p = rest();
+  Object.assign(p, { lean: -0.13, bend: 0.02, head: -0.08, hy: 0.02, lfx: 0.14, rfx: -0.05, la: 1.25, lb: 0.35, ra: 0.75, rb: 0.5 });
+  return p;
+}
+
+function elbowD(Sh, Hn, L1, L2, down) {
+  let dx = Hn[0] - Sh[0], dy = Hn[1] - Sh[1], d = Math.hypot(dx, dy) || 1e-6;
+  if (d >= L1 + L2) return [Sh[0] + dx * L1 / (L1 + L2), Sh[1] + dy * L1 / (L1 + L2)];
+  const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+  let nx = -dy / d, ny = dx / d;
+  if (nx * down[0] + ny * down[1] < 0) { nx = -nx; ny = -ny; }
+  return [Sh[0] + a * dx / d + nx * h, Sh[1] + a * dy / d + ny * h];
+}
+
+function wJ(e, T) {
+  const sc = popS(T - e.appear);
+  if (sc <= 0.01) return null;
+  const S = e.S * sc;
+  const p = e.pose(T);
+  const j = joints({ x: 0, gy: 0, S, prof: e.prof, face: e.face }, p);
+  const c = Math.cos(e.rot || 0), s = Math.sin(e.rot || 0);
+  const M = q => [e.x + c * q[0] - s * q[1], e.y + s * q[0] + c * q[1]];
+  return { S, sc, p, Sh: M(j.Sh), aL: [M(j.aL[0]), M(j.aL[1])], aR: [M(j.aR[0]), M(j.aR[1])], head: M(j.Hd), down: [-s, c] };
+}
+
+function linkGeoW(L, T, A, B) {
+  const c = L.c;
+  let r = seg(T, c - 0.3, c);
+  r = r < 0.3 ? -0.10 * Math.sin(Math.PI * r / 0.3) : ss((r - 0.3) / 0.7);
+  if (L.rel != null) r = Math.min(r, 1 - ss(seg(T, L.rel, L.rel + 0.32)));
+  const joined = T >= c && (L.rel == null || T < L.rel);
+  const down = V.norm(V.add(A.down, B.down));
+  const S = (A.S + B.S) / 2;
+  const tc = T - c;
+  const bounce = tc > 0 && joined ? 0.045 * Math.exp(-tc * 6) * Math.sin(tc * 21) : 0;
+  const mid = V.mul(V.add(A.Sh, B.Sh), 0.5);
+  const Pc = V.add(mid, V.mul(down, ((L.sag ? L.sag(T) : 0.17) + bounce) * S));
+  const hi = L2D(A.aR[1], Pc, r), hj = L2D(B.aL[1], Pc, r);
+  const Ei = elbowD(A.Sh, hi, GEO.upper * A.S, GEO.fore * A.S, down);
+  const Ej = elbowD(B.Sh, hj, GEO.upper * B.S, GEO.fore * B.S, down);
+  let Qi = ctrl(A.Sh, Ei, hi, HOSE.k), Qj = ctrl(B.Sh, Ej, hj, HOSE.k);
+  const jw = joined ? ss(seg(T, c, c + 0.14)) : 0;
+  if (jw > 0) {
+    const d = V.norm(V.sub(Qj, Qi));
+    const li = V.len(V.sub(Pc, Qi)), lj = V.len(V.sub(Qj, Pc));
+    Qi = L2D(Qi, V.sub(Pc, V.mul(d, li)), jw);
+    Qj = L2D(Qj, V.add(Pc, V.mul(d, lj)), jw);
+  }
+  return { Si: A.Sh, Qi, hi, Sj: B.Sh, Qj, hj, Pc, joined };
+}
+
+const engaged = (L, T) => T >= L.c - 0.3 && (L.rel == null || T < L.rel + 0.32);
+function lwOf(e, J) {
+  return Math.max(1.4, HOSE.w * (e.lws != null ? e.lws : clamp(Math.sqrt(J.S / 380), 0.6, 1.05)) * clamp(J.sc * 1.6));
+}
+function pathOf(G) { return quadPts(G.Si, G.Qi, G.hi).concat(quadPts(G.hj, G.Qj, G.Sj).slice(1)); }
+
+function drawGroup(P, Ls, T, o = {}) {
+  const J = P.map(e => wJ(e, T));
+  const alpha = o.alpha != null ? o.alpha : 1;
+  if (alpha <= 0) return { J, G: [] };
+  g.save();
+  g.globalAlpha = clamp(alpha);
+  const G = [];
+  for (const L of Ls) {
+    const A = J[L.a], B = J[L.b];
+    if (!A || !B || !engaged(L, T)) continue;
+    const geo = linkGeoW(L, T, A, B);
+    G.push([L, geo]);
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    g.strokeStyle = P[L.a].col(T); g.lineWidth = lwOf(P[L.a], A);
+    g.beginPath(); g.moveTo(geo.Si[0], geo.Si[1]); g.quadraticCurveTo(geo.Qi[0], geo.Qi[1], geo.hi[0], geo.hi[1]); g.stroke();
+    g.strokeStyle = P[L.b].col(T); g.lineWidth = lwOf(P[L.b], B);
+    g.beginPath(); g.moveTo(geo.hj[0], geo.hj[1]); g.quadraticCurveTo(geo.Qj[0], geo.Qj[1], geo.Sj[0], geo.Sj[1]); g.stroke();
+  }
+  for (const [L, geo] of G) {
+    if (!geo.joined || !L.over) continue;
+    const pts = pathOf(geo), len = polyLen(pts);
+    for (const ov of L.over) {
+      const f = seg(T, ov.t0, ov.t1); if (f <= 0) continue;
+      const vis = 1 - seg(T, ov.f0 != null ? ov.f0 : 1e9, ov.f1 != null ? ov.f1 : 1e9 + 1);
+      if (vis <= 0) continue;
+      g.strokeStyle = mix(C.ink, C.sig, vis);
+      g.lineWidth = lwOf(P[L.a], J[L.a]) + 0.6;
+      strokePoly(ov.rev ? pts.slice().reverse() : pts, f * len);
+    }
+  }
+  P.forEach((e, i) => {
+    const j = J[i]; if (!j) return;
+    let noL = false, noR = false;
+    for (const L of Ls) {
+      if (!engaged(L, T) || !J[L.a] || !J[L.b]) continue;
+      if (L.a === i) noR = true;
+      if (L.b === i) noL = true;
+    }
+    g.save();
+    g.translate(e.x, e.y);
+    g.rotate(e.rot || 0);
+    figure({ x: 0, gy: 0, S: j.S, col: e.col(T), fill: e.fill(T), lwk: clamp(j.sc * 1.6), lws: e.lws, prof: e.prof, face: e.face, noL, noR }, j.p);
+    g.restore();
+  });
+  g.restore();
+  return { J, G };
+}
+
+function envelope(x, y, w, ang, grey) {
+  const h = w * 0.68;
+  g.save(); g.translate(x, y); g.rotate(ang);
+  g.lineJoin = 'round'; g.lineCap = 'round'; g.lineWidth = w * 0.075;
+  g.fillStyle = grey ? C.tint : C.paper;
+  g.strokeStyle = grey ? C.mute : C.ink;
+  g.beginPath(); g.roundRect(-w / 2, -h / 2, w, h, w * 0.08); g.fill(); g.stroke();
+  g.beginPath(); g.moveTo(-w / 2 + w * 0.06, -h / 2 + h * 0.1); g.lineTo(0, h * 0.08); g.lineTo(w / 2 - w * 0.06, -h / 2 + h * 0.1); g.stroke();
+  g.restore();
+}
+
+// ---------------- Typography & Subtitles ----------------
+let TXT = null;
+function text(s, x, y, { size = 28, w = 500, col = C.ink, font = EN, align = 'left', track = 0, a = 1, maxWidth = null } = {}) {
+  if (!s || a <= 0) return;
+  g.save();
+  g.globalAlpha = clamp(a);
+  g.font = `${w} ${size}px ${font}`;
+  g.fillStyle = col;
+  g.textAlign = align;
+  g.textBaseline = 'alphabetic';
+  if ('letterSpacing' in g) g.letterSpacing = track + 'px';
+  if (maxWidth) g.fillText(String(s), x, y, maxWidth);
+  else g.fillText(String(s), x, y);
+  if (TXT) {
+    const m = g.measureText(String(s));
+    const mw = maxWidth ? Math.min(m.width, maxWidth) : m.width;
+    const x0 = align === 'left' ? x : align === 'right' ? x - mw : x - mw / 2;
+    TXT.push({ id: String(s), text: String(s), x0, y0: y - size * 0.8, x1: x0 + mw, y1: y + size * 0.25 });
+  }
+  g.restore();
+}
+
+function wrapLines(str, maxW, size, weight = 600) {
+  if (!str) return [];
+  g.save();
+  g.font = `${weight} ${size}px ${EN}`;
+  const words = String(str).split(/\s+/);
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    const cand = cur ? cur + ' ' + w : w;
+    if (g.measureText(cand).width > maxW && cur) {
+      lines.push(cur);
+      cur = w;
+    } else {
+      cur = cand;
+    }
+  }
+  if (cur) lines.push(cur);
+  g.restore();
+  return lines;
+}
+
+function drawHeaderBlock(sc, lt, dur) {
+  const fadeOut = 1 - seg(lt, dur - 0.35, dur - 0.05);
+  if (fadeOut <= 0) return;
+  const maxW = IS_PORTRAIT ? (W - MARGIN_X * 2) : Math.min(1100, W - MARGIN_X * 2);
+  const tagA = eo(seg(lt, 0.1, 0.45)) * fadeOut;
+  if (sc.kicker) {
+    text(String(sc.kicker).toUpperCase(), MARGIN_X, IS_PORTRAIT ? 150 : 114, {
+      size: Math.round(21 * SCALE_UI), w: 500, col: C.mute, track: 3, a: tagA
+    });
+  }
+  const hSize = Math.round((IS_PORTRAIT ? 68 : 78) * SCALE_UI);
+  const hLines = wrapLines(sc.headline || '', maxW, hSize, 600).slice(0, 2);
+  const baseY = IS_PORTRAIT ? 236 : 204;
+  hLines.forEach((line, idx) => {
+    const u = eo(seg(lt, 0.22 + idx * 0.12, 0.62 + idx * 0.12));
+    const isAccent = idx === hLines.length - 1 && sc.accent_headline !== false && hLines.length > 1;
+    text(line, MARGIN_X - 4, baseY + idx * (hSize * 1.12) + 18 * (1 - u), {
+      size: hSize, w: 600, col: isAccent ? C.sig : C.ink, track: -2, a: u * fadeOut
+    });
+  });
+  if (sc.subline) {
+    const su = eo(seg(lt, 0.45, 0.85));
+    const sy = baseY + hLines.length * (hSize * 1.12) + Math.round(14 * SCALE_UI);
+    text(sc.subline, MARGIN_X, sy + 10 * (1 - su), {
+      size: Math.round(28 * SCALE_UI), w: 400, col: C.mute, a: su * fadeOut, maxWidth: maxW
+    });
+  }
+}
+
+function drawSubs(T, subs) {
+  const s = subs.find(item => T >= item.t0 && T < item.t1);
+  if (!s) return;
+  const a = ss(seg(T, s.t0, s.t0 + 0.10)) * (1 - ss(seg(T, s.t1 - 0.10, s.t1)));
+  if (a <= 0.01) return;
+  const keep = TXT; TXT = null;
+  const subSize = Math.round((IS_PORTRAIT ? 34 : 30) * SCALE_UI);
+  const maxW = W - MARGIN_X * 2 - 32;
+  const lines = wrapLines(s.text, maxW, subSize, 500).slice(0, 2);
+  const lineH = subSize * 1.28;
+  const blockH = lines.length * lineH + 10;
+  const topY = H - (IS_PORTRAIT ? 150 : 108) - (lines.length > 1 ? lineH * 0.5 : 0);
+
+  g.save();
+  g.fillStyle = C.sig;
+  g.globalAlpha = a;
+  g.fillRect(MARGIN_X, topY, 4, blockH);
+  g.restore();
+
+  lines.forEach((ln, idx) => {
+    text(ln, MARGIN_X + 20, topY + subSize + idx * lineH, {
+      size: subSize, w: 500, col: idx === 0 ? C.ink : C.mute, a
+    });
+  });
+  TXT = keep;
+}
+
+// ---------------- Native Move Scene Compilers ----------------
+function buildScene(sc, idx) {
+  const t0 = sc.t0, t1 = sc.t1, dur = Math.max(2.0, t1 - t0);
+  const move = sc.move || 'chain';
+  const count = clamp(Math.round(sc.figure_count || 7), 3, 16);
+  const ev = [];
+  const gyBase = IS_PORTRAIT ? Math.round(H * 0.72) : 845;
+  const figS = IS_PORTRAIT ? 280 : 320;
+
+  if (move === 'title_ripple') {
+    const N = clamp(count, 5, 10);
+    const sIdx = clamp(sc.accent_index != null ? sc.accent_index : Math.floor(N / 3), 0, N - 1);
+    const span = W - MARGIN_X * 2 - 120;
+    const xs = [...Array(N)].map((_, i) => MARGIN_X + 60 + (N > 1 ? (i / (N - 1)) * span : span / 2));
+    const T0 = Math.min(dur * 0.32, 1.5);
+    const STEP = Math.min(0.18, (dur * 0.32) / Math.max(1, N));
+    const S = Math.min(figS, Math.round((span / N) * 1.75));
+    const lineY = gyBase + 38;
+    ev.push({ t: t0 + 0.05, type: 'line', d: 0.75 });
+    xs.forEach((x, i) => ev.push({ t: t0 + 0.15 + i * 0.08, type: 'pop', pan: (x - W / 2) / (W / 2) }));
+    ev.push({ t: t0 + T0, type: 'pulse', d: STEP * Math.max(sIdx, N - 1 - sIdx) });
+    for (let i = 0; i < N; i++) {
+      ev.push({ t: t0 + T0 + STEP * Math.abs(i - sIdx), type: 'node', k: (i % 6) + 1, pan: (xs[i] - W / 2) / (W / 2) });
+    }
+    return {
+      ev,
+      draw(lt) {
+        const camZ = 1 + 0.03 * eio(seg(lt, 0, dur));
+        g.save();
+        g.setTransform(camZ, 0, 0, camZ, W / 2 - (W / 2) * camZ, H / 2 - (H / 2) * camZ);
+        const ld = eio(seg(lt, 0, 0.75));
+        const x0 = xs[0] - 80, x1 = xs[N - 1] + 80;
+        g.save(); g.lineCap = 'round'; g.strokeStyle = C.tint; g.lineWidth = LW;
+        if (ld > 0) { g.beginPath(); g.moveTo(x0, lineY); g.lineTo(lerp(x0, x1, ld), lineY); g.stroke(); }
+        const run = lt - T0;
+        if (run > 0) {
+          const v = (xs[1] - xs[0]) / STEP;
+          g.strokeStyle = C.sig;
+          for (const sgn of [-1, 1]) {
+            const head = xs[sIdx] + sgn * run * v;
+            const tail = xs[sIdx] + sgn * Math.max(0, run * v - 190);
+            const lim = sgn < 0 ? x0 : x1;
+            const h = sgn < 0 ? Math.max(head, lim) : Math.min(head, lim);
+            const tl = sgn < 0 ? Math.max(tail, lim) : Math.min(tail, lim);
+            if (Math.abs(h - tl) > 1) { g.beginPath(); g.moveTo(tl, lineY); g.lineTo(h, lineY); g.stroke(); }
+          }
+        }
+        xs.forEach((x, i) => {
+          const Ti = T0 + STEP * Math.abs(i - sIdx);
+          const on = ss(seg(lt, Ti - 0.03, Ti + 0.1));
+          const pop = bell(lt, Ti - 0.03, Ti + 0.3);
+          g.beginPath(); g.arc(x, lineY, 9 + 4.5 * pop, 0, TAU);
+          g.fillStyle = mix(C.tint, C.sig, on); g.fill();
+        });
+        g.restore();
+
+        for (let i = 0; i < N; i++) {
+          const app = popS(lt - (0.15 + i * 0.08));
+          if (app <= 0.02) continue;
+          const p = idle(idx * 17 + i, t0 + lt);
+          const d = Math.abs(i - sIdx), dir = Math.sign(sIdx - i);
+          if (i === sIdx) {
+            const hop = Math.sin(Math.PI * seg(lt, T0 - 0.05, T0 + 0.25));
+            if (hop > 0) { p.lfy = p.rfy = 0.055 * hop; p.hy -= 0.055 * hop; }
+            const raise = ss(seg(lt, T0 - 0.05, T0 + 0.18)) * (1 - ss(seg(lt, T0 + 1.1, T0 + 1.6)));
+            p.la = lerp(p.la, UP.la, raise); p.lb = lerp(p.lb, UP.lb, raise);
+            p.ra = lerp(p.ra, UP.ra, raise); p.rb = lerp(p.rb, UP.rb, raise);
+          } else {
+            const Ti = T0 + STEP * d;
+            const react = bell(lt, Ti, Ti + 0.55);
+            p.la = lerp(p.la, UP.la * 0.85, react); p.ra = lerp(p.ra, UP.ra * 0.85, react);
+            p.lean += -dir * 0.06 * react;
+            const look = ss(seg(lt, Ti + 0.5, Ti + 1.0));
+            p.lean += dir * 0.11 * look; p.head += dir * 0.22 * look;
+          }
+          const isSrc = i === sIdx;
+          figure({ x: xs[i], gy: gyBase, S: S * app, col: isSrc ? C.sig : C.ink, fill: isSrc ? C.sig : C.paper, lwk: clamp(app * 1.5) }, p);
+        }
+        g.restore();
+        drawHeaderBlock(sc, lt, dur);
+      }
+    };
+  }
+
+  if (move === 'rings') {
+    const numRings = 4;
+    const RING_N = 14;
+    const GR = 2.35;
+    const R1 = IS_PORTRAIT ? 220 : 310;
+    const SR1 = IS_PORTRAIT ? 170 : 230;
+    const C3 = [IS_PORTRAIT ? W * 0.5 : W * 0.42, IS_PORTRAIT ? H * 0.56 : H * 0.54];
+    const ZR = k => (IS_PORTRAIT ? 330 : 370) / ((R1 + SR1) * Math.pow(GR, k));
+    const ringStep = Math.min(1.5, (dur - 1.6) / numRings);
+    const RING_T = [...Array(numRings)].map((_, k) => 0.45 + k * ringStep);
+    const RINGS = RING_T.map((A, k) => {
+      const R = R1 * Math.pow(GR, k), S = SR1 * Math.pow(GR, k);
+      const P = [], Ls = [], red = k === numRings - 1;
+      const sweep = 0.42;
+      for (let i = 0; i < RING_N; i++) {
+        const th = TAU * i / RING_N + (k % 2 ? Math.PI / RING_N : 0);
+        P.push({
+          x: C3[0] + R * Math.sin(th), y: C3[1] - R * Math.cos(th), rot: th, S,
+          lws: S / 340 * 0.95, appear: A + sweep * i / RING_N,
+          pose: T => idle(k * 20 + i + idx * 7, T),
+          col: () => red ? C.sig : C.ink, fill: () => C.paper
+        });
+      }
+      const close = A + 0.22 + sweep + 0.08;
+      for (let i = 0; i < RING_N; i++) {
+        const ord = (RING_N - 1 - i + RING_N) % RING_N;
+        const dd = Math.min(ord, RING_N - ord);
+        const rt0 = close + 0.02 + dd * 0.03;
+        Ls.push({
+          a: i, b: (i + 1) % RING_N,
+          c: i === RING_N - 1 ? close : A + 0.22 + sweep * (i + 1) / RING_N,
+          sag: () => 0.17,
+          over: red ? [] : [{ t0: rt0, t1: rt0 + 0.05, f0: close + 0.65, f1: close + 1.1, rev: ord > RING_N / 2 }]
+        });
+      }
+      ev.push({ t: t0 + A, type: 'ring', k, d: close - A });
+      ev.push({ t: t0 + close, type: 'ringclose', k });
+      ev.push({ t: t0 + A + 0.3, type: 'tally', k: k + 1 });
+      return { P, Ls, A, close };
+    });
+    const YOU = { x: C3[0], y: C3[1] + 95, rot: 0, S: 210, appear: 0.05, pose: T => idle(idx + 3, T), col: () => C.sig, fill: () => C.sig };
+    const rows = (sc.data_rows && sc.data_rows.length) ? sc.data_rows.slice(0, 4) : [
+      { label: 'Tier 1', value: '10x' }, { label: 'Tier 2', value: '100x' },
+      { label: 'Tier 3', value: '1,000x' }, { label: 'Scale', value: '10,000x' }
+    ];
+    return {
+      ev,
+      draw(lt) {
+        let z = 1.0;
+        if (lt < RING_T[1]) z = lerpZ(1.1, ZR(0), eio(seg(lt, 0, RING_T[0] + 0.8)));
+        else if (lt < RING_T[2]) z = lerpZ(ZR(0), ZR(1), eio(seg(lt, RING_T[1] - 0.2, RING_T[1] + 0.7)));
+        else if (lt < RING_T[3]) z = lerpZ(ZR(1), ZR(2), eio(seg(lt, RING_T[2] - 0.2, RING_T[2] + 0.6)));
+        else z = lerpZ(ZR(2), ZR(3), eio(seg(lt, RING_T[3] - 0.2, RING_T[3] + 0.7)));
+        z *= 1 + 0.03 * seg(lt, RING_T[3] + 0.7, dur);
+        g.save();
+        g.setTransform(z, 0, 0, z, C3[0] - C3[0] * z, C3[1] - C3[1] * z);
+        for (let k = RINGS.length - 1; k >= 0; k--) drawGroup(RINGS[k].P, RINGS[k].Ls, lt);
+        drawGroup([YOU], [], lt);
+        g.restore();
+
+        drawHeaderBlock(sc, lt, dur);
+        if (!IS_PORTRAIT) {
+          const rx = W - 124, lx = W - 560;
+          const out = 1 - seg(lt, dur - 0.35, dur - 0.05);
+          rows.forEach((r, k) => {
+            const ta = RING_T[Math.min(k, RING_T.length - 1)] + 0.25;
+            const u = eo(seg(lt, ta, ta + 0.35)) * out;
+            const y = 390 + k * 84;
+            const isLast = k === rows.length - 1;
+            text(String(r.label || ''), lx, y, { size: 34, w: 600, col: isLast ? C.sig : C.mute, a: u });
+            text(String(r.value || ''), rx, y, { size: isLast ? 48 : 40, w: 600, col: isLast ? C.sig : C.ink, align: 'right', a: u });
+          });
+        }
+      }
+    };
+  }
+
+  if (move === 'bar_chart') {
+    const items = (sc.data_rows && sc.data_rows.length >= 2) ? sc.data_rows.slice(0, 3) : [
+      { label: 'Stage 1', sub: 'Initial baseline', value: '6', steps: 6 },
+      { label: 'Stage 2', sub: 'Midpoint shift', value: '4.2', steps: 4.2 },
+      { label: 'Stage 3', sub: 'New equilibrium', value: '2.5', steps: 2.5 }
+    ];
+    const maxSteps = Math.max(...items.map(it => Number(it.steps) || 5), 3);
+    const S4S = IS_PORTRAIT ? 130 : 165;
+    const X4 = IS_PORTRAIT ? MARGIN_X + 40 : 540;
+    const maxSpan = IS_PORTRAIT ? (W - MARGIN_X * 2 - 220) : 780;
+    const U4 = Math.min(125, maxSpan / maxSteps);
+    const rows = items.map((it, r) => {
+      const steps = clamp(Number(it.steps) || (6 - r * 1.5), 1, 8);
+      const n = Math.ceil(steps) + 1;
+      const gy = (IS_PORTRAIT ? 640 : 470) + r * (IS_PORTRAIT ? 280 : 185);
+      const start = 0.4 + r * Math.min(1.1, (dur - 2.0) / items.length);
+      const stepDt = 0.09;
+      const done = start + 0.12 + stepDt * (n - 1) + 0.2;
+      const pulse = [done + 0.05, done + 0.05 + 0.08 * (n - 1)];
+      const xs = [...Array(n)].map((_, i) => X4 + U4 * Math.min(i, steps));
+      const P = xs.map((x, i) => ({
+        x, y: gy, rot: 0, S: S4S,
+        appear: i === 0 ? start : start + 0.12 + stepDt * (i - 1),
+        pose: T => {
+          const p = idle(r * 11 + i + idx * 5, T);
+          if (i === n - 1) {
+            const h = Math.sin(Math.PI * seg(T, pulse[1], pulse[1] + 0.22));
+            if (h > 0) { p.lfy = p.rfy = 0.05 * h; p.hy -= 0.05 * h; }
+          }
+          return p;
+        },
+        col: i === 0 ? () => C.sig : (i === n - 1 ? T => mix(C.ink, C.sig, ss(seg(T, pulse[1] - 0.02, pulse[1] + 0.1))) : () => C.ink),
+        fill: i === 0 ? () => C.sig : (i === n - 1 ? T => mix(C.paper, C.sig, ss(seg(T, pulse[1] - 0.02, pulse[1] + 0.1))) : () => C.paper)
+      }));
+      const Ls = [];
+      for (let k = 1; k < n; k++) {
+        const c = start + 0.12 + stepDt * (k - 1) + 0.2;
+        const pt0 = pulse[0] + (pulse[1] - pulse[0]) * (k - 1) / (n - 1);
+        const pt1 = pulse[0] + (pulse[1] - pulse[0]) * k / (n - 1);
+        Ls.push({ a: k - 1, b: k, c, sag: () => 0.17, over: [{ t0: pt0, t1: pt1 }] });
+        ev.push({ t: t0 + c, type: 'clasp4', r, k });
+      }
+      ev.push({ t: t0 + pulse[0], type: 'pulse4', d: pulse[1] - pulse[0], r });
+      ev.push({ t: t0 + pulse[1], type: 'val', r });
+      return { ...it, gy, start, done, pulse, P, Ls, xEnd: xs[n - 1] };
+    });
+    return {
+      ev,
+      draw(lt) {
+        const out = 1 - seg(lt, dur - 0.35, dur - 0.05);
+        drawHeaderBlock(sc, lt, dur);
+        rows.forEach((R, r) => {
+          const lu = eio(seg(lt, R.start, R.done + 0.1));
+          g.save(); g.globalAlpha = out; g.strokeStyle = C.tint; g.lineWidth = 5; g.lineCap = 'round';
+          g.beginPath(); g.moveTo(X4 - 36, R.gy + 24); g.lineTo(lerp(X4 - 36, R.xEnd + 36, lu), R.gy + 24); g.stroke(); g.restore();
+          drawGroup(R.P, R.Ls, lt, { alpha: out });
+          const u = eo(seg(lt, R.start + 0.1, R.start + 0.45)) * out;
+          if (!IS_PORTRAIT) {
+            text(String(R.label || ''), MARGIN_X, R.gy - 46, { size: 50, w: 600, col: C.ink, track: -1, a: u, maxWidth: 380 });
+            if (R.sub) text(String(R.sub), MARGIN_X, R.gy - 8, { size: 22, w: 500, col: C.mute, a: u, maxWidth: 380 });
+          } else {
+            text(String(R.label || ''), MARGIN_X, R.gy - S4S - 18, { size: 36, w: 600, col: C.ink, a: u });
+          }
+          const vu = eo(seg(lt, R.pulse[1] - 0.05, R.pulse[1] + 0.3)) * out;
+          text(String(R.value || ''), R.xEnd + 76, R.gy - 34, {
+            size: Math.round(64 * SCALE_UI), w: 600, col: r === rows.length - 1 ? C.sig : C.ink, track: -1, a: vu
+          });
+        });
+      }
+    };
+  }
+
+  if (move === 'let_go') {
+    const N = clamp(count, 5, 7);
+    const failLink = clamp(sc.break_index || Math.ceil(N / 2), 2, N - 1);
+    const span = W - MARGIN_X * 2 - 140;
+    const xs = [...Array(N)].map((_, i) => MARGIN_X + 70 + (i / (N - 1)) * span);
+    const S = Math.min(figS, Math.round((span / N) * 1.6));
+    const HOP = Math.min(0.55, (dur * 0.55) / N);
+    const MOVE = HOP * 0.65;
+    const startSend = 0.85;
+    const letAt = k => startSend + (k - 1) * HOP;
+    const failT = letAt(failLink) + MOVE * 0.5;
+    const P = xs.map((x, i) => ({
+      x, y: gyBase, rot: 0, S, appear: 0.1 + i * 0.06,
+      pose: T => {
+        const p = idle(idx * 19 + i, t0 + T);
+        if (i === failLink - 1) {
+          const u = ss(seg(T, failT + 0.08, failT + 0.45));
+          p.head += 0.36 * u; p.lean += 0.08 * u; p.hy += 0.015 * u;
+        }
+        return p;
+      },
+      col: () => i === 0 ? C.sig : C.ink,
+      fill: () => i === 0 ? C.sig : C.paper
+    }));
+    const Ls = [];
+    for (let k = 1; k < N; k++) {
+      const L = { a: k - 1, b: k, c: 0.45 + k * 0.07, sag: () => 0.17 };
+      if (k === failLink) L.rel = failT;
+      if (k <= failLink) {
+        L.over = [{ t0: letAt(k), t1: letAt(k) + (k === failLink ? MOVE * 0.5 : MOVE) }];
+      }
+      Ls.push(L);
+      ev.push({ t: t0 + L.c, type: 'clasp', k: ((k - 1) % 6) + 1, pan: (xs[k] - W / 2) / (W / 2) });
+      if (k < failLink) ev.push({ t: t0 + letAt(k) + MOVE, type: 'hand', r: 0, k, pan: (xs[k] - W / 2) / (W / 2) });
+    }
+    ev.push({ t: t0 + failT, type: 'drop', pan: (xs[failLink] - W / 2) / (W / 2) });
+    return {
+      ev,
+      draw(lt) {
+        drawHeaderBlock(sc, lt, dur);
+        const ly = gyBase + 40;
+        g.save(); g.strokeStyle = C.tint; g.lineWidth = LW; g.lineCap = 'round';
+        g.beginPath(); g.moveTo(xs[0] - 80, ly); g.lineTo(xs[N - 1] + 80, ly); g.stroke(); g.restore();
+        const grp = drawGroup(P, Ls, lt);
+        if (lt >= startSend - 0.3) {
+          const J = grp.J, G = grp.G;
+          const chest = i => J[i] ? [J[i].Sh[0], J[i].Sh[1] + J[i].S * 0.2] : null;
+          let pos = null, ang = 0, grey = false;
+          if (lt < startSend) pos = chest(0);
+          else if (lt >= failT) {
+            const x = (xs[failLink - 1] + xs[failLink]) / 2;
+            const y0 = gyBase - S * 0.5, y1 = ly - 30;
+            const u = clamp((lt - failT) / 0.5);
+            pos = [x + 28 * u, lerp(y0, y1, u * u)];
+            ang = 0.55 * u + 0.3 * Math.sin(u * 7) * (1 - u);
+            grey = lt > failT + 0.42;
+          } else {
+            const kNow = clamp(Math.floor((lt - startSend) / HOP) + 1, 1, failLink);
+            const local = lt - letAt(kNow);
+            if (local < MOVE) {
+              const it = G.find(([L]) => L.b === kNow);
+              const A = chest(kNow - 1), B = chest(kNow);
+              if (it && A && B) {
+                const u = eio(local / MOVE);
+                const ctl = kNow === failLink ? it[1].Pc : V.add(it[1].Pc, [0, -28]);
+                pos = qpt(A, ctl, B, kNow === failLink ? Math.min(u, 0.5) : u);
+                const d = qder(A, ctl, B, u);
+                ang = Math.atan2(d[1], d[0]) * 0.3;
+              }
+            } else {
+              pos = chest(kNow);
+            }
+          }
+          if (pos) envelope(pos[0], pos[1], 76 * SCALE_UI, ang, grey);
+        }
+      }
+    };
+  }
+
+  if (move === 'crowd_grid') {
+    const cols = IS_PORTRAIT ? 6 : 8, rowsN = 4;
+    const S = IS_PORTRAIT ? 112 : 124;
+    const cw = IS_PORTRAIT ? 140 : 120, rh = 152;
+    const cx0 = MARGIN_X + 60, gy0 = IS_PORTRAIT ? 640 : 410;
+    const src = [Math.floor(cols / 2) - 1, Math.floor(rowsN / 2)];
+    const rStep = Math.min(0.75, (dur - 1.5) / 4);
+    for (let r = 1; r <= 3; r++) ev.push({ t: t0 + 0.4 + r * rStep, type: 'tally', k: r });
+    return {
+      ev,
+      draw(lt) {
+        drawHeaderBlock(sc, lt, dur);
+        for (let r = 0; r < rowsN; r++) {
+          for (let c = 0; c < cols; c++) {
+            const d = Math.max(Math.abs(c - src[0]), Math.abs(r - src[1]));
+            const reachT = 0.35 + d * rStep;
+            const on = ss(seg(lt, reachT, reachT + 0.25));
+            const p = idle(r * 13 + c, t0 + lt);
+            const dir = Math.sign(src[0] - c);
+            if (d === 0) {
+              p.la = lerp(p.la, UP.la, on); p.ra = lerp(p.ra, UP.ra, on);
+            } else if (d <= 2) {
+              p.la = lerp(p.la, UP.la * (1 - 0.2 * d), on);
+              p.ra = lerp(p.ra, UP.ra * (1 - 0.2 * d), on);
+              p.lean += dir * 0.06 * on;
+            } else {
+              p.head += dir * 0.16 * on;
+            }
+            const col = d <= 2 ? mix(C.ink, C.sig, on) : C.ink;
+            const fill = d === 0 ? mix(C.paper, C.sig, on) : C.paper;
+            figure({ x: cx0 + c * cw, gy: gy0 + r * rh, S, col, fill }, p);
+          }
+        }
+        if (!IS_PORTRAIT && sc.big_stat) {
+          const rx = W - 124;
+          const u = eo(seg(lt, 0.7, 1.15)) * (1 - seg(lt, dur - 0.35, dur - 0.05));
+          text(String(sc.big_stat), rx, 560 + 20 * (1 - u), { size: 140, w: 600, col: C.sig, align: 'right', track: -4, a: u });
+          if (sc.stat_label) text(String(sc.stat_label), rx, 616, { size: 30, w: 500, col: C.ink, align: 'right', a: u });
+        }
+      }
+    };
+  }
+
+  if (move === 'phantom_jam') {
+    const S = IS_PORTRAIT ? 136 : 168;
+    const rows = [
+      { gy: IS_PORTRAIT ? 640 : 485, lab: 'T = 0s', st: 'wwwwwwwb' },
+      { gy: IS_PORTRAIT ? 920 : 690, lab: 'T = 2s', st: 'wwwwbssw' },
+      { gy: IS_PORTRAIT ? 1200 : 895, lab: 'T = 4s', st: 'wbsswwww' }
+    ];
+    rows.forEach((_, k) => ev.push({ t: t0 + 0.3 + k * 0.65, type: 'zip', d: 0.45, pan: -0.2 + k * 0.2 }));
+    return {
+      ev,
+      draw(lt) {
+        drawHeaderBlock(sc, lt, dur);
+        rows.forEach((row, k) => {
+          const u = eo(seg(lt, 0.2 + k * 0.55, 0.7 + k * 0.55));
+          if (u <= 0.01) return;
+          g.save(); g.globalAlpha = u;
+          text(row.lab, MARGIN_X, row.gy - 8, { size: 26, w: 500, col: C.mute });
+          g.strokeStyle = C.tint; g.lineWidth = LW; g.lineCap = 'round';
+          g.beginPath(); g.moveTo(MARGIN_X + 110, row.gy + 28); g.lineTo(W - MARGIN_X, row.gy + 28); g.stroke();
+          const n = row.st.length;
+          const xStart = MARGIN_X + 160, xEnd = W - MARGIN_X - 70;
+          for (let i = 0; i < n; i++) {
+            const c = row.st[i];
+            const x = lerp(xStart, xEnd, i / (n - 1));
+            const p = c === 'w' ? walkPose(lt * 5.2 + i * 1.1 + k) : (c === 'b' ? brakePose() : idle(i + k * 9, t0 + lt));
+            const hot = c !== 'w';
+            figure({ x, gy: row.gy, S, prof: true, col: hot ? C.sig : C.ink, fill: (k === 0 && i === n - 1) ? C.sig : C.paper }, p);
+          }
+          g.restore();
+        });
+      }
+    };
+  }
+
+  if (move === 'spotlight') {
+    const cx = IS_PORTRAIT ? W * 0.5 : W * 0.30;
+    const gy = IS_PORTRAIT ? Math.round(H * 0.68) : 855;
+    const S = IS_PORTRAIT ? 340 : 410;
+    ev.push({ t: t0 + 0.15, type: 'pop', pan: -0.3 });
+    ev.push({ t: t0 + 0.85, type: 'arrive', pan: 0.2 });
+    return {
+      ev,
+      draw(lt) {
+        const camZ = 1 + 0.045 * eio(seg(lt, 0, dur));
+        g.save();
+        g.setTransform(camZ, 0, 0, camZ, cx - cx * camZ, gy - gy * camZ);
+        const scF = popS(lt - 0.12);
+        const p = idle(idx * 23, t0 + lt);
+        const gesture = ss(seg(lt, 0.7, 1.15)) * (1 - ss(seg(lt, dur - 0.8, dur - 0.3)));
+        p.ra = lerp(p.ra, 2.35, gesture);
+        p.rb = lerp(p.rb, 0.35, gesture);
+        p.lean = lerp(p.lean, -0.04, gesture);
+        g.strokeStyle = C.tint; g.lineWidth = LW; g.lineCap = 'round';
+        g.beginPath(); g.moveTo(cx - 210, gy + 40); g.lineTo(cx + 210, gy + 40); g.stroke();
+        if (scF > 0.02) figure({ x: cx, gy, S: S * scF, col: C.sig, fill: C.sig, lwk: clamp(scF * 1.5) }, p);
+        g.restore();
+
+        const out = 1 - seg(lt, dur - 0.35, dur - 0.05);
+        if (!IS_PORTRAIT) {
+          const rx = W * 0.48, maxW = W - rx - MARGIN_X;
+          if (sc.kicker) text(String(sc.kicker).toUpperCase(), rx, 220, { size: 22, w: 500, col: C.mute, track: 3, a: eo(seg(lt, 0.15, 0.5)) * out });
+          if (sc.big_stat) {
+            const su = eo(seg(lt, 0.3, 0.75));
+            text(String(sc.big_stat), rx - 6, 385 + 22 * (1 - su), { size: 150, w: 600, col: C.sig, track: -4, a: su * out });
+          }
+          const hSize = 68;
+          const hY = sc.big_stat ? 470 : 320;
+          wrapLines(sc.headline || '', maxW, hSize, 600).slice(0, 3).forEach((ln, i) => {
+            const u = eo(seg(lt, 0.4 + i * 0.12, 0.8 + i * 0.12));
+            text(ln, rx, hY + i * 78 + 16 * (1 - u), { size: hSize, w: 600, col: C.ink, track: -2, a: u * out });
+          });
+          if (sc.subline) {
+            const su2 = eo(seg(lt, 0.65, 1.05));
+            text(sc.subline, rx, hY + 245, { size: 28, w: 400, col: C.mute, a: su2 * out, maxWidth: maxW });
+          }
+        } else {
+          drawHeaderBlock(sc, lt, dur);
+        }
+      }
+    };
+  }
+
+  if (move === 'whole_shape') {
+    const N = 26;
+    const R = IS_PORTRAIT ? 340 : 395;
+    const S = IS_PORTRAIT ? 102 : 122;
+    const G5 = [W / 2, IS_PORTRAIT ? H * 0.50 : H * 0.49];
+    const growSpan = Math.min(2.0, dur * 0.38);
+    const closeT = 0.55 + growSpan;
+    const pulseT0 = closeT + 0.12, pulseT1 = pulseT0 + 0.95;
+    const liftT = pulseT1 + 0.2;
+    const P = [], Ls = [];
+    for (let i = 0; i < N; i++) {
+      const th = TAU * i / N;
+      const dist = Math.min(i, N - i);
+      const app = 0.25 + (dist / (N / 2)) * growSpan;
+      P.push({
+        x: G5[0] + R * Math.sin(th), y: G5[1] - R * Math.cos(th), rot: th, S,
+        appear: app, pose: T => idle(i + 80, T),
+        col: () => i === 0 ? C.sig : C.ink, fill: () => i === 0 ? C.sig : C.paper
+      });
+      const c = i === Math.floor(N / 2) ? closeT : app + 0.22;
+      const cw = i <= N / 2, d = cw ? i : N - 1 - i;
+      const step = (pulseT1 - pulseT0) / (N / 2 + 1);
+      Ls.push({
+        a: i, b: (i + 1) % N, c,
+        sag: T => lerp(0.17, -0.085, popS(T - (liftT + 0.02 * d), 19, 0.5)),
+        over: [{ t0: pulseT0 + d * step, t1: pulseT0 + (d + 1) * step, rev: !cw }]
+      });
+      if (i > 0 && i <= N / 2) ev.push({ t: t0 + app + 0.15, type: 'grow', j: Math.min(17, i) });
+    }
+    ev.push({ t: t0 + closeT, type: 'close' });
+    ev.push({ t: t0 + pulseT0, type: 'pulse5', d: pulseT1 - pulseT0 });
+    ev.push({ t: t0 + liftT, type: 'lift5' });
+    ev.push({ t: t0 + closeT + 0.1, type: 'title' });
+    return {
+      ev,
+      draw(lt) {
+        const z = 1 + 0.04 * seg(lt, closeT, dur);
+        g.save();
+        g.setTransform(z, 0, 0, z, G5[0] - G5[0] * z, G5[1] - G5[1] * z);
+        const fill = ss(seg(lt, closeT, closeT + 0.55));
+        if (fill > 0) {
+          g.fillStyle = mix(C.paper, C.globe, fill);
+          g.beginPath();
+          g.arc(G5[0], G5[1], (R - 14) * lerp(0.94, 1, eo(seg(lt, closeT, closeT + 0.65))), 0, TAU);
+          g.fill();
+        }
+        g.strokeStyle = C.tint; g.lineWidth = 4; g.lineCap = 'round';
+        const span = Math.PI * eio(seg(lt, 0.2, closeT));
+        g.beginPath();
+        g.arc(G5[0], G5[1], R - 14, -Math.PI / 2 - span, -Math.PI / 2 + span);
+        g.stroke();
+        drawGroup(P, Ls, lt);
+        g.restore();
+
+        const a = eo(seg(lt, closeT + 0.1, closeT + 0.65));
+        const hSize = Math.round((IS_PORTRAIT ? 60 : 72) * SCALE_UI);
+        const hLines = wrapLines(sc.headline || STORYBOARD.title || '', R * 1.45, hSize, 600).slice(0, 2);
+        const startY = G5[1] - (hLines.length - 1) * (hSize * 0.52);
+        hLines.forEach((ln, i) => {
+          text(ln, G5[0], startY + i * (hSize * 1.12) + 16 * (1 - a), {
+            size: hSize, w: 600, col: i === hLines.length - 1 ? C.sig : C.ink, align: 'center', track: -2, a
+          });
+        });
+        if (sc.subline) {
+          const b = eo(seg(lt, closeT + 0.35, closeT + 0.85));
+          text(sc.subline, G5[0], startY + hLines.length * (hSize * 1.12) + 12, {
+            size: Math.round(28 * SCALE_UI), w: 500, col: C.mute, align: 'center', a: b, maxWidth: R * 1.4
+          });
+        }
+      }
+    };
+  }
+
+  // Default Native Move: 'chain' (The Chain — pop up, clasp, liquid pulse, lift wave)
+  const N = clamp(count, 4, 8);
+  const span = W - MARGIN_X * 2 - (IS_PORTRAIT ? 80 : 240);
+  const xs = [...Array(N)].map((_, i) => W / 2 - span / 2 + (i / (N - 1)) * span);
+  const S = Math.min(figS, Math.round((span / N) * 1.75));
+  const lineY = gyBase + 40;
+  const appear = xs.map((_, i) => (i === 0 ? 0.25 : (i === N - 1 ? 0.55 : 0.85 + (i - 1) * Math.min(0.45, (dur * 0.35) / Math.max(1, N - 2)))));
+  const claspStart = Math.min(1.25, dur * 0.22);
+  const claspStep = Math.min(0.42, (dur * 0.36) / Math.max(1, N - 1));
+  const clasp = [...Array(N - 1)].map((_, k) => claspStart + k * claspStep);
+  const P0 = clasp[clasp.length - 1] + 0.22;
+  const P1 = Math.min(dur - 1.0, P0 + 0.72);
+  const LIFT = Math.min(dur - 0.5, P1 + 0.25);
+  const pulseAt = k => P0 + (P1 - P0) * k / (N - 1);
+
+  ev.push({ t: t0 + 0.02, type: 'line', d: 0.75 });
+  appear.forEach((a, i) => ev.push({ t: t0 + a, type: 'pop', pan: (xs[i] - W / 2) / (W / 2) }));
+  clasp.forEach((c, k) => {
+    const pan = ((xs[k] + xs[k + 1]) / 2 - W / 2) / (W / 2);
+    ev.push({ t: t0 + c - 0.25, type: 'reach', pan });
+    ev.push({ t: t0 + c, type: 'clasp', k: (k % 6) + 1, pan });
+    ev.push({ t: t0 + pulseAt(k + 0.5), type: 'node', k: (k % 6) + 1, pan });
+  });
+  ev.push({ t: t0 + P0, type: 'pulse', d: Math.max(0.25, P1 - P0) });
+  ev.push({ t: t0 + P1, type: 'arrive', pan: 0.55 });
+  ev.push({ t: t0 + LIFT, type: 'lift' });
+
+  const P = xs.map((x, i) => ({
+    x, y: gyBase, rot: 0, S, appear: appear[i],
+    pose: T => {
+      const p = idle(idx * 13 + i, t0 + T);
+      const tp = pulseAt(i);
+      p.hy += 0.02 * bell(T, tp - 0.03, tp + 0.24);
+      p.head += 0.05 * bell(T, tp - 0.03, tp + 0.3);
+      if (i === N - 1) {
+        const h = Math.sin(Math.PI * seg(T, P1 + 0.02, P1 + 0.24));
+        if (h > 0) { p.lfy = p.rfy = 0.05 * h; p.hy -= 0.05 * h; }
+      }
+      if (i === 0 && T >= LIFT) { p.la = lerp(p.la, UP.la, ss(seg(T, LIFT, LIFT + 0.25))); p.lb = lerp(p.lb, UP.lb, ss(seg(T, LIFT, LIFT + 0.25))); }
+      if (i === N - 1 && T >= LIFT + 0.05 * (N - 1)) {
+        const u = ss(seg(T, LIFT + 0.05 * (N - 1), LIFT + 0.05 * (N - 1) + 0.25));
+        p.ra = lerp(p.ra, UP.ra, u); p.rb = lerp(p.rb, UP.rb, u);
+      }
+      return p;
+    },
+    col: T => i === 0 ? C.sig : (i === N - 1 ? mix(C.ink, C.sig, ss(seg(T, P1 - 0.02, P1 + 0.1))) : C.ink),
+    fill: T => i === 0 ? C.sig : (i === N - 1 ? mix(C.paper, C.sig, ss(seg(T, P1 - 0.02, P1 + 0.1))) : C.paper)
+  }));
+
+  const Ls = clasp.map((c, k) => ({
+    a: k, b: k + 1, c,
+    sag: T => lerp(0.17, -0.085, popS(T - (LIFT + 0.055 * k), 19, 0.5)),
+    over: [{ t0: pulseAt(k), t1: pulseAt(k + 1) }]
+  }));
+
+  return {
+    ev,
+    draw(lt) {
+      drawHeaderBlock(sc, lt, dur);
+      const ld = eio(seg(lt, 0, 0.75));
+      g.save(); g.lineCap = 'round'; g.strokeStyle = C.tint; g.lineWidth = LW;
+      if (ld > 0) {
+        g.beginPath(); g.moveTo(xs[0] - 90, lineY); g.lineTo(lerp(xs[0] - 90, xs[N - 1] + 90, ld), lineY); g.stroke();
+      }
+      g.restore();
+      for (let k = 0; k < N - 1; k++) {
+        const cx = (xs[k] + xs[k + 1]) / 2;
+        const on = popS(lt - clasp[k], 20, 0.5);
+        if (on <= 0) continue;
+        const tp = pulseAt(k + 0.5);
+        const red = ss(seg(lt, tp - 0.02, tp + 0.08));
+        g.beginPath();
+        g.arc(cx, lineY, Math.max(0, (8.5 + 4 * bell(lt, tp - 0.02, tp + 0.3)) * on), 0, TAU);
+        g.fillStyle = mix(C.tint, C.sig, red);
+        g.fill();
+        const na = ss(seg(lt, tp, tp + 0.18));
+        text(String(k + 1), cx, lineY + 50 + 8 * (1 - na), { size: 28, w: 600, col: C.sig, align: 'center', a: na });
+      }
+      if (sc.left_label && !IS_PORTRAIT) {
+        text(String(sc.left_label).toUpperCase(), xs[0] - 72, gyBase - 140, { size: 20, w: 600, col: C.mute, align: 'right', track: 2, a: ss(seg(lt, 0.4, 0.75)) });
+      }
+      if (sc.right_label && !IS_PORTRAIT) {
+        text(String(sc.right_label).toUpperCase(), xs[N - 1] + 72, gyBase - 140, { size: 20, w: 600, col: C.mute, align: 'left', track: 2, a: ss(seg(lt, 0.65, 1.0)) });
+      }
+      drawGroup(P, Ls, lt);
+    }
+  };
+}
+
+// ---------------- Initialize Timeline & Page Contract ----------------
+const DATA = STORYBOARD || {
+  title: 'Stickman Free',
+  dur: 10,
+  vo: [],
+  subs: [],
+  scenes: [{ t0: 0, t1: 10, move: 'chain', kicker: 'STICKMAN FREE', headline: 'One idea. One line.', subline: 'Ready to render.' }]
+};
+
+const COMPILED = DATA.scenes.map((sc, i) => ({ sc, ...buildScene(sc, i) }));
+const ALL_EV = [];
+COMPILED.forEach(c => c.ev.forEach(e => ALL_EV.push(e)));
+(DATA.vo || []).forEach(v => ALL_EV.push({ t: v.t, type: 'vo', id: v.id, d: v.d }));
+(DATA.subs || []).forEach(s => ALL_EV.push({ t: s.t0, type: 'sub', t1: s.t1, text: s.text }));
+ALL_EV.sort((a, b) => a.t - b.t);
+
+window.DUR = Number(DATA.dur) || 10;
+window.EV = ALL_EV;
+window.render = function (t) {
+  paper();
+  const item = COMPILED.find(c => t >= c.sc.t0 && t < c.sc.t1) || COMPILED[COMPILED.length - 1];
+  if (item) {
+    const lt = Math.max(0, t - item.sc.t0);
+    item.draw(lt);
+  }
+  drawSubs(t, DATA.subs || []);
+};
+window.TEXTS = function (t) {
+  TXT = [];
+  window.render(t);
+  const o = TXT;
+  TXT = null;
+  return o.filter(item => item.x1 > 0 && item.x0 < W && item.y1 > 0 && item.y0 < H);
+};
+
+const FONTS_READY = Promise.all([
+  document.fonts.load('600 40px Jost').catch(() => {}),
+  document.fonts.load('500 40px Jost').catch(() => {}),
+  document.fonts.load('400 40px Jost').catch(() => {})
+]);
+FONTS_READY.then(() => {
+  window.render(0);
+  window.READY = true;
+});
+</script>
+</body>
+</html>
